@@ -38,7 +38,7 @@
 #define tpl_mem_cpy(dst, src, size)             memcpy(dst, src, size)
 #define tpl_mem_set(dst, val, size)             memset(dst, val, size)
 #define tpl_mem_free(block)                     free(block)
-#define tpl_pr(fmt, ...)                        printf("\033[1;34m[tpl]"fmt"\033[0m", ##__VA_ARGS__)
+#define tpl_pr(fmt, ...)                        do { printf("\033[1;34m[tpl]{%s}"fmt"\033[0m\n", __func__, ##__VA_ARGS__); } while(0)
 // 生产、消费者线程处理间隔
 #define TPL_P_SLEEP_MS 5
 #define TPL_C_SLEEP_MS 1
@@ -127,16 +127,13 @@ static int tpl_search_head(void* buf, int start, int size)
  * @param buf       缓冲区
  * @param start     出发位置
  * @param size      可用字节数
- * @return          完整帧大小；帧数据不够，无法判断长度，则返回 0；
- *                  长度异常（如大于缓冲区长度）等均返回负数
- * @note            注意溢出；注意端序
+ * @return          完整帧大小
+ * @note            注意溢出回绕；注意端序
 */
 static int tpl_get_size(void* buf, int start, int size)
 {
     /* 示例 */
-    if (size < TPL_FRAME_FIXED_SIZE)
-        return -1;
-
+    (void)size;
     uint16_t len;
     ((uint8_t*)(&len))[0] = ((uint8_t*)buf)[(start + 2) & TPL_BUF_MAX_IDX];
     ((uint8_t*)(&len))[1] = ((uint8_t*)buf)[(start + 3) & TPL_BUF_MAX_IDX];
@@ -162,15 +159,18 @@ static void tpl_check_todo(void* frame, int frame_size)
         checksum += f[i];
     if (checksum != f[frame_size - 1])
     {
-        tpl_pr("{%s}checksum error\n", __func__);
+        tpl_pr("checksum error");
         tpl_mem_free(f);
         return;
     }
 
-    tpl_pr("{%s}detect frame: ", __func__);
-    for (int i = 0; i < frame_size; i++)
-        tpl_pr("%02X ", f[i]);
-    tpl_pr("\n");
+    // 先拼成一整行再打印，避免每个字节都重复一次模块/函数前缀
+    char hex[3 * TPL_BUF_SIZE + 1];
+    int pos = 0;
+    hex[0] = '\0';
+    for (int i = 0; i < frame_size && pos < (int)sizeof(hex) - 3; i++)
+        pos += snprintf(hex + pos, sizeof(hex) - pos, "%02X ", f[i]);
+    tpl_pr("detect frame: %s", hex);
     tpl_mem_free(f);
 }
 
@@ -196,7 +196,7 @@ static int tpl_frame_transfer_init(void)
         tpl_buf = (uint8_t*)tpl_mem_alloc(TPL_BUF_SIZE);
         if (NULL == tpl_buf)
         {
-            tpl_pr("{%s}malloc failed\n", __func__);
+            tpl_pr("malloc failed");
             return -1;
         }
     }
@@ -205,7 +205,7 @@ static int tpl_frame_transfer_init(void)
 
     uint16_t tmp = 0x0011;
     tpl_local_endian = ((uint8_t*)(&tmp))[0] ? 'L' : 'B';
-    tpl_pr("{%s}local-data endian: %c-%c\n", __func__, tpl_local_endian, tpl_data_endian);
+    tpl_pr("local-data endian: %c-%c", tpl_local_endian, tpl_data_endian);
 
     tpl_atomic_store(tpl_p_exit, 0);
     tpl_atomic_store(tpl_c_exit, 0);
@@ -274,7 +274,7 @@ static void tpl_producer(void)
         uint32_t size = (i1 <= i2 ? TPL_BUF_SIZE - i2 : free_size) - 1;
         int rsize = tpl_read(tpl_buf + i2, size ? size : 1);
         if (rsize < 0)
-            tpl_pr("{%s}read failed, rsize: %d\n", __func__, rsize);
+            tpl_pr("read failed, rsize: %d", rsize);
         else
             tpl_atomic_add(tpl_i2, rsize);
     }
@@ -318,9 +318,10 @@ static void tpl_consumer(void)
         if (frame_size <= 0)
         {
             frame_size = tpl_get_size(tpl_buf, i1, used_size);
-            if (frame_size < 0 || frame_size >= TPL_BUF_SIZE)
+            // 帧长过小（含 0/负值，防适配者改用有符号长度）或超容量，均为非法帧
+            if (frame_size < TPL_FRAME_FIXED_SIZE || frame_size >= TPL_BUF_SIZE)
             {
-                tpl_pr("{%s}invalid frame size\n", __func__);
+                tpl_pr("invalid frame size");
                 tpl_atomic_add(tpl_i1, 1);
                 is_searched = 0;
                 frame_size = -1;
@@ -331,7 +332,7 @@ static void tpl_consumer(void)
         void* frame = tpl_mem_alloc(frame_size);
         if (NULL == frame)
         {
-            tpl_pr("{%s}malloc failed\n", __func__);
+            tpl_pr("malloc failed");
             continue;
         }
         if (i1 < i2 || (i1 > i2 && TPL_BUF_SIZE - i1 >= frame_size))

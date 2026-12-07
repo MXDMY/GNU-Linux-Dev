@@ -14,6 +14,8 @@
 extern "C" {
 #endif
 
+#include "matomic.h"
+
 extern void* m_malloc(unsigned long size);
 
 extern void m_free(void* ptr);
